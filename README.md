@@ -47,3 +47,7 @@ The tests start a temporary PostgreSQL cluster (`initdb` and `pg_ctl` must be on
 the `PATH`) and never touch the database `familien`. They replay
 `befehle_personen.sql` through the web interface's API and compare the result
 with a database in which the SQL file itself was executed.
+
+## License
+
+Released under the [MIT License](LICENSE).
