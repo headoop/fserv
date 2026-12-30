@@ -68,6 +68,15 @@ export function select(name, label, options, value, attrs = {}) {
   return field(label, el);
 }
 
+/** Required choice of a department, grouped by district office; nothing is preselected. */
+export function departmentSelect(abteilungen) {
+  const offices = [...new Set(abteilungen.map((a) => a.bezirksamt))];
+  return field('Abteilung', h('select', { name: 'abteilung_code', required: true },
+    h('option', { value: '' }, 'Bitte auswählen …'),
+    offices.map((office) => h('optgroup', { label: office },
+      abteilungen.filter((a) => a.bezirksamt === office).map((a) => h('option', { value: a.code }, a.code))))));
+}
+
 export const checkbox = (name, label, checked, attrs = {}) =>
   h('label', { class: 'check' }, h('input', { type: 'checkbox', name, checked, ...attrs }), label);
 

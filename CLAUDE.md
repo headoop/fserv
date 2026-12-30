@@ -24,12 +24,13 @@ Install the schema once, in this order (there are no migrations; the files use p
     psql -d familien -f schema_personen.sql
     psql -d familien -f funktionen_personen.sql
     psql -d familien -f schema_akten.sql
+    psql -d familien -f schema_abteilungen.sql
 
 Changing these files therefore does not update an existing database; that needs a separate `ALTER`/`CREATE OR REPLACE`.
 
 ## Architecture
 
-**The database owns the rules.** `schema_personen.sql` enforces them with constraints and triggers and derives results in views; `funktionen_personen.sql` holds the write operations and `v_person`; `schema_akten.sql` holds tables, rules and functions of the files (Akten). `web/app.js` normalises input and calls these, adding only a few checks the schema lacks (e.g. parent age when a birth date is edited).
+**The database owns the rules.** `schema_personen.sql` enforces them with constraints and triggers and derives results in views; `funktionen_personen.sql` holds the write operations and `v_person`; `schema_akten.sql` holds tables, rules and functions of the files (Akten); `schema_abteilungen.sql` adds the departments (Abteilungen) and replaces `v_akte` and `akte_anlegen`. `web/app.js` normalises input and calls these, adding only a few checks the schema lacks (e.g. parent age when a birth date is edited).
 
 **`befehle_personen.sql` is the reference for behaviour.** It contains the example commands A (create), B (change) and C (query). The tests replay A and B through the API and require the same table contents as running the file directly, so changes to the examples, SQL functions or endpoints usually have to be made together.
 
@@ -38,6 +39,7 @@ Changing these files therefore does not update an existing database; that needs 
 **Domain model points that are easy to get wrong:**
 - Each `akte` has exactly one main person (`hauptperson_id`), each person at most one own `akte`; both the person and the `aktenzeichen` are immutable, even after a change of name. The main person is never listed in `akte_beteiligter`.
 - `akte_anlegen` assigns the `aktenzeichen` (three letters from the name, eight random digits). It is unrelated to `sorgerecht.aktenzeichen`, a free-text court reference.
+- The department (`abteilung_code`) is mandatory for new files. It is NULL only for files older than departments (`NOT VALID` check, so any update of such a row must set it).
 - A file's status is not stored: the last row of `akte_verlauf` decides (`v_akte`). Triggers make the participants of a closed file read-only.
 - People in a file cannot be deleted. Relatives and custody holders are only suggested (`v_akte_vorschlag`), never added automatically.
 - Custody areas (`sorgebereich`) form a tree via `teil_von`. Overlaps, gaps and joint/sole custody are computed on its leaves (`v_sorgebereich_teile`), not on the stored codes.

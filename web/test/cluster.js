@@ -22,11 +22,14 @@ export function startCluster() {
     run('psql', ['-X', '-q', '-h', dir, '-p', '5432', '-U', 'test', '-v', 'ON_ERROR_STOP=1', '-d', database, ...args]);
   return {
     connection,
-    createDatabase(name) {
+    // oldData: SQL run before schema_abteilungen.sql, to simulate a database that already has files.
+    createDatabase(name, oldData) {
       psql('postgres', '-c', `CREATE DATABASE ${name}`);
       psql(name, '-f', sqlFile('schema_personen.sql'));
       psql(name, '-f', sqlFile('funktionen_personen.sql'));
       psql(name, '-f', sqlFile('schema_akten.sql'));
+      if (oldData) psql(name, '-c', oldData);
+      psql(name, '-f', sqlFile('schema_abteilungen.sql'));
     },
     runExamples: (name) => psql(name, '-f', sqlFile('befehle_personen.sql')),
     stop() {

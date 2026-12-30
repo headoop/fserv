@@ -17,12 +17,20 @@ installed yet, run these files once, in this order:
     psql -d familien -f schema_personen.sql
     psql -d familien -f funktionen_personen.sql
     psql -d familien -f schema_akten.sql
+    psql -d familien -f schema_abteilungen.sql
 
-If the database was installed before files (Akten) existed, back it up and run
-only the last file. It runs in one transaction and leaves existing data unchanged:
+If the database already contains files (Akten) but no departments (Abteilungen),
+back it up, run only the last file and then restart the server:
 
     pg_dump -Fc -f familien.dump familien
-    psql -v ON_ERROR_STOP=1 -d familien -f schema_akten.sql
+    psql -v ON_ERROR_STOP=1 -d familien -f schema_abteilungen.sql
+
+If the database was installed before files existed, back it up in the same way,
+run `schema_akten.sql` and then `schema_abteilungen.sql`, and restart the server.
+Each file runs in one transaction and keeps existing data.
+
+Files created before departments existed have no department. Template B16 in
+`befehle_personen.sql` shows how to assign one.
 
 The dump contains personal data; keep it out of the repository.
 
