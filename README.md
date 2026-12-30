@@ -5,16 +5,26 @@ postgres=# \c familien cs
 
 # Web interface
 
-A local website for the schema `familie`: people, addresses, relatives,
-institutions and custody. It covers all templates in `befehle_personen.sql`.
+A local website for the schema `familie`: electronic files (E-Akten) with a main
+person and further participants, people, addresses, relatives, institutions and
+custody. It covers all templates in `befehle_personen.sql`.
 
 ## Setup
 
 Requires Node.js 20 or later and PostgreSQL 15 or later. If the schema is not
-installed yet, run both files once, in this order:
+installed yet, run these files once, in this order:
 
     psql -d familien -f schema_personen.sql
     psql -d familien -f funktionen_personen.sql
+    psql -d familien -f schema_akten.sql
+
+If the database was installed before files (Akten) existed, back it up and run
+only the last file. It runs in one transaction and leaves existing data unchanged:
+
+    pg_dump -Fc -f familien.dump familien
+    psql -v ON_ERROR_STOP=1 -d familien -f schema_akten.sql
+
+The dump contains personal data; keep it out of the repository.
 
 Then install the dependencies:
 
@@ -37,6 +47,9 @@ database `familien` as the current system user. Override this with `PGHOST`,
 There is no login. The server listens on `127.0.0.1` only and rejects requests
 from other websites, but every user logged in to this computer can open it while
 it is running. Do not expose it to a network without adding a login and HTTPS.
+
+The missing login, access rights and access log also mean that it is not yet
+suitable for real case data of a youth welfare office.
 
 ## Tests
 

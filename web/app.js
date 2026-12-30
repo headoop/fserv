@@ -68,6 +68,37 @@ const affected = (result, what = 'Eintrag') => {
   if (result.rowCount === 0) throw new UserError(`${what} nicht gefunden.`, 404);
 };
 
+const searchWords = (q) => (text(q) ?? '').split(/\s+/).filter(Boolean)
+  .map((w) => w.replace(/[\\%_]/g, '\\$&'));
+
+/** SQL condition: the word w starts one of the name parts of the person row p. */
+const nameStarts = (p, w) => `(
+  concat_ws(' ', '', ${p}.nachname, ${p}.vorname, ${p}.weitere_vornamen) ILIKE '% ' || ${w} || '%'
+  OR concat_ws('-', '', ${p}.nachname, ${p}.vorname, ${p}.weitere_vornamen) ILIKE '%-' || ${w} || '%')`;
+
+async function createPerson(db, b) {
+  const [nachname, vorname, weitere, geboren, gestorben, geschlecht, mig] = personFields(b);
+  const anschrift = await addressId(db, b.anschrift);
+  const { rows } = await db.query('SELECT person_anlegen($1, $2, $3, $4, $5, $6, $7, $8, $9) AS id',
+    [nachname, vorname, weitere, geboren, geschlecht, mig, countries(b), anschrift, gestorben]);
+  return rows[0].id;
+}
+
+const fileNumber = (v) => {
+  const az = need(v, 'Aktenzeichen').toUpperCase();
+  if (!/^[A-Z]{3}[0-9]{8}$/.test(az)) throw new UserError('Akte nicht gefunden.', 404);
+  return az;
+};
+
+// Files a person belongs to; rolle is NULL for the main person.
+const FILES_OF_PERSON = `
+  SELECT a.aktenzeichen, a.geschlossen, NULL AS rolle FROM v_akte a WHERE a.hauptperson_id = $1
+  UNION ALL
+  SELECT a.aktenzeichen, a.geschlossen, r.bezeichnung
+    FROM akte_beteiligter b JOIN v_akte a USING (aktenzeichen) JOIN akte_rolle r ON r.code = b.rolle_code
+   WHERE b.person_id = $1
+   ORDER BY rolle NULLS FIRST, aktenzeichen`;
+
 const CUSTODY = `
   SELECT s.id, s.kind_id, k.vorname || ' ' || k.nachname AS kind,
          s.inhaber_person_id, s.inhaber_institution_id,
@@ -117,14 +148,15 @@ export function createApp(pool) {
   // --- Lookup data ---------------------------------------------------------
 
   app.get('/api/stammdaten', async (req, res) => {
-    const [staaten, bereiche, rechtsgrundlagen, institutionen] = await Promise.all([
+    const [staaten, bereiche, rechtsgrundlagen, institutionen, akte_rollen] = await Promise.all([
       rows('SELECT code, name FROM staat ORDER BY name'),
       rows('SELECT code, bezeichnung, teil_von FROM sorgebereich ORDER BY bezeichnung'),
       rows('SELECT code, bezeichnung, norm FROM sorge_rechtsgrundlage ORDER BY norm'),
       rows(`SELECT i.id, i.name, i.anschrift_id, a.strasse, a.hausnummer, a.adresszusatz, a.postleitzahl, a.ort
               FROM institution i LEFT JOIN anschrift a ON a.id = i.anschrift_id ORDER BY i.name, i.id`),
+      rows('SELECT code, bezeichnung FROM akte_rolle ORDER BY reihenfolge'),
     ]);
-    res.json({ staaten, bereiche, rechtsgrundlagen, institutionen });
+    res.json({ staaten, bereiche, rechtsgrundlagen, institutionen, akte_rollen });
   });
 
   app.post('/api/staaten', async (req, res) => {
@@ -138,26 +170,14 @@ export function createApp(pool) {
 
   app.get('/api/personen', async (req, res) => {
     // Every word must start one of the name parts, so "anna mus" finds Anna Muster.
-    const words = (text(req.query.q) ?? '').split(/\s+/).filter(Boolean)
-      .map((w) => w.replace(/[\\%_]/g, '\\$&'));
     res.json(await rows(`
       SELECT * FROM v_person p
-       WHERE NOT EXISTS (
-             SELECT 1 FROM unnest($1::text[]) w
-              WHERE NOT concat_ws(' ', '', p.nachname, p.vorname, p.weitere_vornamen) ILIKE '% ' || w || '%'
-                AND NOT concat_ws('-', '', p.nachname, p.vorname, p.weitere_vornamen) ILIKE '%-' || w || '%')
-       ORDER BY nachname, vorname, geburtsdatum, id LIMIT 500`, [words]));
+       WHERE NOT EXISTS (SELECT 1 FROM unnest($1::text[]) w WHERE NOT ${nameStarts('p', 'w')})
+       ORDER BY nachname, vorname, geburtsdatum, id LIMIT 500`, [searchWords(req.query.q)]));
   });
 
   app.post('/api/personen', async (req, res) => {
-    const b = req.body;
-    const [nachname, vorname, weitere, geboren, gestorben, geschlecht, mig] = personFields(b);
-    const newId = await transaction(pool, async (db) => {
-      const anschrift = await addressId(db, b.anschrift);
-      const r = await db.query('SELECT person_anlegen($1, $2, $3, $4, $5, $6, $7, $8, $9) AS id',
-        [nachname, vorname, weitere, geboren, geschlecht, mig, countries(b), anschrift, gestorben]);
-      return r.rows[0].id;
-    });
+    const newId = await transaction(pool, (db) => createPerson(db, req.body));
     res.status(201).json({ id: newId });
   });
 
@@ -168,7 +188,7 @@ export function createApp(pool) {
              ARRAY(SELECT staat_code::text FROM staatsangehoerigkeit WHERE person_id = p.id ORDER BY 1) AS staaten
         FROM v_person v JOIN person p USING (id) WHERE id = $1`, [p]);
     if (!person) throw new UserError('Person nicht gefunden.', 404);
-    const [bewohner, institutionen, verwandte, sorge_fuer, inhaber_von] = await Promise.all([
+    const [bewohner, institutionen, verwandte, sorge_fuer, inhaber_von, akten] = await Promise.all([
       rows(`SELECT id, vorname, nachname FROM person
              WHERE anschrift_id = $1 AND id <> $2 ORDER BY nachname, vorname`, [person.anschrift_id, p]),
       rows('SELECT id, name FROM institution WHERE anschrift_id = $1 ORDER BY name', [person.anschrift_id]),
@@ -195,8 +215,9 @@ export function createApp(pool) {
               FROM v_sorgerecht_uebersicht u JOIN person k ON k.id = u.kind_id
              WHERE u.inhaber_person_id = $1 ORDER BY k.geburtsdatum, k.id`, [p]),
       rows(`${CUSTODY} WHERE s.inhaber_person_id = $1 ORDER BY kind, s.gueltig_ab, bereich`, [p]),
+      rows(FILES_OF_PERSON, [p]),
     ]);
-    res.json({ person, bewohner, institutionen, verwandte, sorge_fuer, inhaber_von });
+    res.json({ person, bewohner, institutionen, verwandte, sorge_fuer, inhaber_von, akten });
   });
 
   app.put('/api/personen/:id', async (req, res) => {
@@ -225,7 +246,7 @@ export function createApp(pool) {
 
   app.get('/api/personen/:id/loeschvorschau', async (req, res) => {
     const p = id(req.params.id);
-    const [staaten, eltern, direkt, sorge, blockiert] = await Promise.all([
+    const [staaten, eltern, direkt, sorge, blockiert, akten] = await Promise.all([
       rows(`SELECT s.name FROM staatsangehoerigkeit x JOIN staat s ON s.code = x.staat_code
              WHERE x.person_id = $1 ORDER BY 1`, [p]),
       rows(`SELECT CASE WHEN x.kind_id = $1 THEN 'Elternteil' ELSE 'Kind' END AS rolle, o.vorname, o.nachname
@@ -239,12 +260,108 @@ export function createApp(pool) {
              WHERE $1 IN (x.person_id, x.verwandt_id) ORDER BY 1, 2`, [p]),
       rows(`${CUSTODY} WHERE s.kind_id = $1 ORDER BY s.gueltig_ab, inhaber`, [p]),
       rows(`${CUSTODY} WHERE s.inhaber_person_id = $1 ORDER BY kind, s.gueltig_ab`, [p]),
+      rows(FILES_OF_PERSON, [p]),
     ]);
-    res.json({ staaten: staaten.map((s) => s.name), verwandte: [...eltern, ...direkt], sorge, blockiert });
+    res.json({ staaten: staaten.map((s) => s.name), verwandte: [...eltern, ...direkt], sorge, blockiert, akten });
   });
 
   app.delete('/api/personen/:id', async (req, res) => {
     affected(await pool.query('DELETE FROM person WHERE id = $1', [id(req.params.id)]), 'Person');
+    res.json({});
+  });
+
+  // --- Files (Akten) -------------------------------------------------------
+
+  app.get('/api/akten', async (req, res) => {
+    // All words must match the file number or main person, or one further participant.
+    res.json(await rows(`
+      SELECT a.*, p.vorname, p.nachname, p.geburtsdatum, p.sterbedatum,
+             (SELECT string_agg(o.vorname || ' ' || o.nachname, ', ' ORDER BY r.reihenfolge, o.nachname, o.vorname)
+                FROM akte_beteiligter b JOIN person o ON o.id = b.person_id JOIN akte_rolle r ON r.code = b.rolle_code
+               WHERE b.aktenzeichen = a.aktenzeichen) AS beteiligte
+        FROM v_akte a JOIN person p ON p.id = a.hauptperson_id
+       WHERE NOT EXISTS (
+             SELECT 1 FROM unnest($1::text[]) w
+              WHERE NOT (a.aktenzeichen ILIKE w || '%'
+                         OR (w ~ '^[0-9]+$' AND a.aktenzeichen LIKE '%' || w || '%')
+                         OR ${nameStarts('p', 'w')}))
+          OR EXISTS (
+             SELECT 1 FROM akte_beteiligter b JOIN person o ON o.id = b.person_id
+              WHERE b.aktenzeichen = a.aktenzeichen
+                AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) w WHERE NOT ${nameStarts('o', 'w')}))
+       ORDER BY a.geschlossen, p.nachname, p.vorname, a.aktenzeichen LIMIT 500`, [searchWords(req.query.q)]));
+  });
+
+  // Takes an existing person (person_id) or creates one (person) together with the file.
+  app.post('/api/akten', async (req, res) => {
+    const { person_id, person } = req.body;
+    const existing = person ? null : id(person_id, 'Hauptbeteiligte Person');
+    const aktenzeichen = await transaction(pool, async (db) => {
+      const main = existing ?? await createPerson(db, person);
+      return (await db.query('SELECT akte_anlegen($1) AS az', [main])).rows[0].az;
+    });
+    res.status(201).json({ aktenzeichen });
+  });
+
+  app.get('/api/akten/:az', async (req, res) => {
+    const az = fileNumber(req.params.az);
+    const [akte] = await rows('SELECT * FROM v_akte WHERE aktenzeichen = $1', [az]);
+    if (!akte) throw new UserError('Akte nicht gefunden.', 404);
+    const [[hauptperson], beteiligte, vorschlaege, verlauf] = await Promise.all([
+      rows('SELECT * FROM v_person WHERE id = $1', [akte.hauptperson_id]),
+      rows(`SELECT p.id, p.vorname, p.nachname, p.geburtsdatum, p.sterbedatum,
+                   b.rolle_code, r.bezeichnung AS rolle, b.bemerkung,
+                   (SELECT string_agg(DISTINCT v.beziehung, ', ') FROM v_verwandtschaft v
+                     WHERE v.person_id = $2 AND v.verwandt_id = p.id) AS verwandtschaft
+              FROM akte_beteiligter b
+              JOIN person p ON p.id = b.person_id
+              JOIN akte_rolle r ON r.code = b.rolle_code
+             WHERE b.aktenzeichen = $1
+             ORDER BY r.reihenfolge, p.nachname, p.vorname, p.id`, [az, akte.hauptperson_id]),
+      rows(`SELECT p.id, p.vorname, p.nachname, p.geburtsdatum, p.sterbedatum, v.anlass, v.rolle_code
+              FROM v_akte_vorschlag v
+              JOIN person p ON p.id = v.person_id
+              JOIN akte_rolle r ON r.code = v.rolle_code
+             WHERE v.aktenzeichen = $1
+             ORDER BY r.reihenfolge, p.nachname, p.vorname, p.id`, [az]),
+      rows('SELECT art, am, grund FROM akte_verlauf WHERE aktenzeichen = $1 ORDER BY id', [az]),
+    ]);
+    res.json({ akte, hauptperson, beteiligte, vorschlaege, verlauf });
+  });
+
+  app.delete('/api/akten/:az', async (req, res) => {
+    affected(await pool.query('DELETE FROM akte WHERE aktenzeichen = $1', [fileNumber(req.params.az)]), 'Akte');
+    res.json({});
+  });
+
+  app.post('/api/akten/:az/schliessen', async (req, res) => {
+    await pool.query('SELECT akte_schliessen($1, $2)', [fileNumber(req.params.az), text(req.body.grund)]);
+    res.json({});
+  });
+
+  app.post('/api/akten/:az/oeffnen', async (req, res) => {
+    await pool.query('SELECT akte_oeffnen($1, $2)', [fileNumber(req.params.az), text(req.body.grund)]);
+    res.json({});
+  });
+
+  app.post('/api/akten/:az/beteiligte', async (req, res) => {
+    const b = req.body;
+    await pool.query('INSERT INTO akte_beteiligter VALUES ($1, $2, $3, $4)',
+      [fileNumber(req.params.az), id(b.person_id, 'Person'), need(b.rolle_code, 'Rolle'), text(b.bemerkung)]);
+    res.status(201).json({});
+  });
+
+  app.put('/api/akten/:az/beteiligte/:person', async (req, res) => {
+    affected(await pool.query(`
+      UPDATE akte_beteiligter SET rolle_code = $3, bemerkung = $4 WHERE aktenzeichen = $1 AND person_id = $2`,
+    [fileNumber(req.params.az), id(req.params.person), need(req.body.rolle_code, 'Rolle'), text(req.body.bemerkung)]),
+    'Beteiligte Person');
+    res.json({});
+  });
+
+  app.delete('/api/akten/:az/beteiligte/:person', async (req, res) => {
+    affected(await pool.query('DELETE FROM akte_beteiligter WHERE aktenzeichen = $1 AND person_id = $2',
+      [fileNumber(req.params.az), id(req.params.person)]), 'Beteiligte Person');
     res.json({});
   });
 

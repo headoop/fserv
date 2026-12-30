@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { after, before, test } from 'node:test';
 import { createApp } from '../app.js';
-import { createPool } from '../db.js';
+import { createPool, transaction } from '../db.js';
 import { startCluster } from './cluster.js';
 
 let cluster, pool, reference, server, base;
@@ -50,6 +50,9 @@ async function fails(pattern, ...args) {
   assert.match(r.body.fehler, pattern);
 }
 
+const fileOf = async (person) =>
+  (await ok('GET', `/personen/${person}`)).akten.find((a) => a.rolle === null).aktenzeichen;
+
 const linden = { strasse: 'Lindenweg', hausnummer: '12a', postleitzahl: '01067', ort: 'Dresden', adresszusatz: '2. OG' };
 
 test('A: create', async () => {
@@ -70,6 +73,12 @@ test('A: create', async () => {
     await ok('POST', '/sorgerecht/eltern', { kind_id, rechtsgrundlage_code: 'EHE_GEBURT' });
   }
   assert.equal((await ok('POST', '/institutionen', { name: 'Jugendamt Dresden' })).id, 1);
+  const mia = (await ok('POST', '/akten', { person_id: 3 })).aktenzeichen;
+  assert.match(mia, /^MUM[0-9]{8}$/);
+  assert.match((await ok('POST', '/akten', { person_id: 4 })).aktenzeichen, /^MUB[0-9]{8}$/);
+  await ok('POST', `/akten/${mia}/beteiligte`, { person_id: 1, rolle_code: 'ELTERNTEIL' });
+  await ok('POST', `/akten/${mia}/beteiligte`, { person_id: 5, rolle_code: 'VERWANDT', bemerkung: 'Betreut nachmittags' });
+  await ok('POST', `/akten/${mia}/beteiligte`, { person_id: 6, rolle_code: 'SONSTIGE' });
 });
 
 test('rule violations give clear messages and change nothing', async () => {
@@ -87,6 +96,20 @@ test('rule violations give clear messages and change nothing', async () => {
   await fails(/Inhaber von Sorgerecht/, 'DELETE', '/personen/1');
   assert.equal((await ok('GET', '/personen/1/loeschvorschau')).blockiert.length, 2);
   await fails(/nicht gefunden/, 'GET', '/personen/999');
+
+  const mia = await fileOf(3);
+  await fails(/bereits eine Akte/, 'POST', '/akten', { person_id: 3 });
+  await fails(/Hauptbeteiligte Person/, 'POST', '/akten', {});
+  await fails(/nicht gefunden/, 'POST', '/akten', { person_id: 999 });
+  await fails(/bereits die hauptbeteiligte/, 'POST', `/akten/${mia}/beteiligte`, { person_id: 3, rolle_code: 'SONSTIGE' });
+  await fails(/bereits beteiligt/, 'POST', `/akten/${mia}/beteiligte`, { person_id: 1, rolle_code: 'SONSTIGE' });
+  await fails(/Rolle gibt es nicht/, 'POST', `/akten/${mia}/beteiligte`, { person_id: 2, rolle_code: 'X' });
+  await fails(/hauptbeteiligte Person einer Akte/, 'DELETE', '/personen/3');
+  await fails(/an einer Akte beteiligt/, 'DELETE', '/personen/6');
+  assert.deepEqual((await ok('GET', '/personen/6/loeschvorschau')).akten.map((a) => a.aktenzeichen), [mia]);
+  await fails(/nicht gefunden/, 'GET', '/akten/XXX00000000');
+  await fails(/nicht gefunden/, 'GET', '/akten/quatsch');
+  await fails(/nicht gefunden/, 'POST', '/akten/XXX00000000/schliessen', {});
 });
 
 test('B: change', async () => {
@@ -107,6 +130,17 @@ test('B: change', async () => {
   await ok('PUT', '/personen/2', { ...(await ok('GET', '/personen/2')).person, sterbedatum: '2026-12-01' });
   const sibling = (await ok('GET', '/personen/6')).verwandte.find((v) => v.beziehung === 'Geschwister');
   await ok('DELETE', `/verwandtschaft/${sibling.direkt_person_id}/${sibling.direkt_verwandt_id}`);
+
+  const [mia, ben] = [await fileOf(3), await fileOf(4)];
+  await ok('PUT', `/akten/${mia}/beteiligte/5`, { rolle_code: 'PFLEGEPERSON' });
+  await ok('DELETE', `/akten/${mia}/beteiligte/6`);
+  for (const az of [mia, ben]) await ok('POST', `/akten/${az}/schliessen`, { grund: 'Hilfe beendet' });
+  await fails(/bereits geschlossen/, 'POST', `/akten/${mia}/schliessen`, {});
+  await fails(/ist geschlossen/, 'POST', `/akten/${mia}/beteiligte`, { person_id: 2, rolle_code: 'ELTERNTEIL' });
+  await fails(/ist geschlossen/, 'PUT', `/akten/${mia}/beteiligte/5`, { rolle_code: 'SONSTIGE' });
+  await fails(/ist geschlossen/, 'DELETE', `/akten/${mia}/beteiligte/5`);
+  await ok('POST', `/akten/${mia}/oeffnen`, { grund: 'Neue Meldung' });
+  await fails(/bereits geöffnet/, 'POST', `/akten/${mia}/oeffnen`, {});
 });
 
 test('the database matches the SQL examples', async () => {
@@ -119,6 +153,12 @@ test('the database matches the SQL examples', async () => {
     'SELECT strasse, hausnummer, adresszusatz, postleitzahl, ort FROM anschrift ORDER BY 1, 2',
     `SELECT kind_id, inhaber_person_id, inhaber_institution_id, bereich_code, rechtsgrundlage_code, ruht,
             gueltig_ab, gueltig_bis, aktenzeichen FROM sorgerecht ORDER BY 1, 2, 3, 4, 7`,
+    // The digits are random, so files are compared by prefix and main person.
+    'SELECT left(aktenzeichen, 3), hauptperson_id, angelegt_am, geschlossen, geschlossen_am FROM v_akte ORDER BY 2',
+    `SELECT a.hauptperson_id, b.person_id, b.rolle_code, b.bemerkung
+       FROM akte_beteiligter b JOIN akte a USING (aktenzeichen) ORDER BY 1, 2`,
+    `SELECT a.hauptperson_id, v.art, v.am, v.grund
+       FROM akte_verlauf v JOIN akte a USING (aktenzeichen) ORDER BY 1, v.id`,
   ];
   for (const q of queries) assert.deepEqual((await pool.query(q)).rows, (await reference.query(q)).rows, q);
 });
@@ -142,6 +182,21 @@ test('C: queries', async () => {
   const lookup = await ok('GET', '/stammdaten');
   assert.equal(lookup.bereiche.length, 10);
   assert.equal(lookup.rechtsgrundlagen.length, 15);
+  assert.equal(lookup.akte_rollen.length, 7);
+
+  const [az, ben] = [await fileOf(3), await fileOf(4)];
+  const search = async (q) => (await ok('GET', `/akten?q=${encodeURIComponent(q)}`)).map((a) => a.aktenzeichen);
+  assert.deepEqual(await search(''), [az, ben]); // open files first
+  assert.deepEqual(await search(az.toLowerCase()), [az]);
+  assert.deepEqual(await search('mia muster'), [az]);
+  assert.deepEqual(await search('helga'), [az]);
+  assert.deepEqual(await search('helga mia'), []);
+  const file = await ok('GET', `/akten/${az}`);
+  assert.equal(file.hauptperson.id, 3);
+  assert.deepEqual(file.beteiligte.map((b) => [b.id, b.rolle, b.verwandtschaft]),
+    [[1, 'Elternteil', 'Elternteil'], [5, 'Pflegeperson', 'Großelternteil']]);
+  assert.deepEqual(file.vorschlaege.map((v) => [v.id, v.rolle_code]), [[2, 'ELTERNTEIL'], [4, 'GESCHWISTER']]);
+  assert.deepEqual(file.verlauf.map((v) => v.art), ['geschlossen', 'wieder geöffnet']);
 });
 
 test('correct, resume and delete', async () => {
@@ -156,10 +211,49 @@ test('correct, resume and delete', async () => {
   await ok('DELETE', `/sorgerecht/${entry.id}`);
   await ok('PUT', '/institutionen/1', { name: 'Jugendamt', anschrift: linden });
   await fails(/Inhaber von Sorgerecht/, 'DELETE', '/institutionen/1');
+  for (const p of [3, 4]) await ok('DELETE', `/akten/${await fileOf(p)}`); // one open, one closed
+  assert.equal((await pool.query('SELECT 1 FROM akte_beteiligter UNION ALL SELECT 1 FROM akte_verlauf')).rowCount, 0);
   await ok('DELETE', '/personen/3');
   await ok('DELETE', '/personen/4');
   await ok('DELETE', '/personen/1');
   await ok('DELETE', '/institutionen/1');
+});
+
+test('file numbers', async () => {
+  const cases = [
+    ['Özdemir', 'Émile', 'OZE'], ['Müller', 'Ägidius', 'MUA'], ['Weiß', 'ßeta', 'WES'], ["O'Neill", 'Una', 'ONU'],
+    ['von Berg', 'Karl-Heinz', 'VOK'], ['O', 'Li', 'OXL'], ['Łuk', 'Øle', 'LUO'], ['Иванов', 'Анна', 'XXX'],
+    ['O\u0308zdemir', 'Ali', 'OZA'],
+  ];
+  for (const [nachname, vorname, prefix] of cases) {
+    const { aktenzeichen } = await ok('POST', '/akten', { person: { nachname, vorname } });
+    assert.match(aktenzeichen, new RegExp(`^${prefix}[0-9]{8}$`), nachname);
+  }
+
+  // A failing file creation must not leave the new person behind.
+  const count = async () => (await pool.query('SELECT count(*) FROM person')).rows[0].count;
+  const before = await count();
+  await fails(/fünf Ziffern/, 'POST', '/akten',
+    { person: { nachname: 'Halb', vorname: 'Fertig', anschrift: { ...linden, postleitzahl: '1' } } });
+  assert.equal(await count(), before);
+
+  // The number survives a change of name and cannot be changed in the database either.
+  const [{ aktenzeichen: az, hauptperson_id: p }] = await ok('GET', '/akten?q=O%27Neill');
+  await ok('PUT', `/personen/${p}`, { nachname: 'Neu', vorname: 'Name' });
+  assert.equal(await fileOf(p), az);
+  await assert.rejects(pool.query("UPDATE akte SET aktenzeichen = 'ABC12345678' WHERE hauptperson_id = $1", [p]), /unveränderlich/);
+
+  // A number that is already taken is drawn again: the same seed yields the same first draw.
+  const seeded = (sql) => transaction(pool, async (db) => {
+    await db.query('SELECT setseed(0.5)');
+    return (await db.query(sql)).rows[0].az;
+  });
+  const first = (await ok('POST', '/personen', { nachname: 'Doppelt', vorname: 'Eins' })).id;
+  const second = (await ok('POST', '/personen', { nachname: 'Doppelt', vorname: 'Erna' })).id;
+  const one = await seeded(`SELECT akte_anlegen(${first}) AS az`);
+  const two = await seeded(`SELECT akte_anlegen(${second}) AS az`);
+  assert.match(two, /^DOE[0-9]{8}$/);
+  assert.notEqual(one, two);
 });
 
 test('foreign origins and host names are rejected', async () => {
