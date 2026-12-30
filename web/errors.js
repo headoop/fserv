@@ -31,6 +31,14 @@ const BY_CONSTRAINT = {
     'Die Person ist als Inhaber von Sorgerecht eingetragen (oder existiert nicht).',
   sorgerecht_inhaber_institution_id_fkey:
     'Die Institution ist als Inhaber von Sorgerecht eingetragen (oder existiert nicht).',
+  akte_pkey: 'Dieses Aktenzeichen ist bereits vergeben.',
+  akte_hauptperson_id_key: 'Zu dieser Person gibt es bereits eine Akte.',
+  akte_hauptperson_id_fkey:
+    'Die Person ist hauptbeteiligte Person einer Akte. Bitte zuerst die Akte löschen.',
+  akte_beteiligter_pkey: 'Diese Person ist in der Akte bereits beteiligt.',
+  akte_beteiligter_person_id_fkey:
+    'Die Person ist an einer Akte beteiligt (oder existiert nicht). Bitte zuerst aus der Akte entfernen.',
+  akte_beteiligter_rolle_code_fkey: 'Diese Rolle gibt es nicht.',
 };
 
 const BY_CODE = {
@@ -56,6 +64,10 @@ export function describeError(err) {
   if (err.code in BY_CODE) return { status: 409, message: BY_CODE[err.code] ?? err.message };
   if (['ECONNREFUSED', 'ENOENT', '57P01', '57P03', '3D000', '28000', '28P01'].includes(err.code)) {
     return { status: 503, message: 'Die Datenbank ist nicht erreichbar. Läuft PostgreSQL?' };
+  }
+  if (['3F000', '42P01', '42883'].includes(err.code)) {
+    console.error(err);
+    return { status: 503, message: 'Das Datenbankschema ist unvollständig. Bitte alle SQL-Dateien laut README einspielen.' };
   }
   return { status: 500, message: 'Unerwarteter Fehler. Details stehen im Serverprotokoll.' };
 }

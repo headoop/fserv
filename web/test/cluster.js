@@ -26,6 +26,7 @@ export function startCluster() {
       psql('postgres', '-c', `CREATE DATABASE ${name}`);
       psql(name, '-f', sqlFile('schema_personen.sql'));
       psql(name, '-f', sqlFile('funktionen_personen.sql'));
+      psql(name, '-f', sqlFile('schema_akten.sql'));
     },
     runExamples: (name) => psql(name, '-f', sqlFile('befehle_personen.sql')),
     stop() {

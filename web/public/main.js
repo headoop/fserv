@@ -1,25 +1,29 @@
 import { h } from './lib.js';
 import { peoplePage, newPersonPage, personPage } from './people.js';
+import { filePage, filesPage, newFilePage } from './files.js';
 import { institutionsPage, overviewPage } from './other.js';
 
 const main = document.getElementById('main');
-const TITLES = { personen: 'Personen', institutionen: 'Institutionen', uebersicht: 'Übersicht', person: 'Person' };
+const TITLES = { akten: 'Akten', akte: 'Akte', personen: 'Personen', institutionen: 'Institutionen', uebersicht: 'Übersicht', person: 'Person' };
 let currentHash = null;
 let dirty = false;
 let run = 0;
 
 async function resolve(parts) {
   const [page, id, tab] = parts;
+  if (page === 'akte' && id === 'neu') return newFilePage();
+  if (page === 'akte' && id) return filePage(id, render);
   if (page === 'person' && id === 'neu') return newPersonPage();
   if (page === 'person' && id) return personPage(Number(id), tab ?? 'daten', render);
   if (page === 'institutionen') return institutionsPage(render);
   if (page === 'uebersicht') return overviewPage(render);
-  return peoplePage();
+  if (page === 'personen') return peoplePage();
+  return filesPage();
 }
 
 async function render() {
   const current = ++run;
-  const parts = (location.hash.slice(2) || 'personen').split('/');
+  const parts = (location.hash.slice(2) || 'akten').split('/');
   let content;
   try {
     content = await resolve(parts);
@@ -30,9 +34,9 @@ async function render() {
   if (current !== run) return; // a newer navigation has taken over
   dirty = false;
   main.replaceChildren(...[content].flat());
-  const heading = main.querySelector('h1')?.textContent ?? TITLES[parts[0]] ?? 'Personen';
-  document.title = `${heading} – Familien`;
-  const section = parts[0] === 'person' ? 'personen' : parts[0];
+  const heading = main.querySelector('h1')?.textContent ?? TITLES[parts[0]] ?? 'Akten';
+  document.title = `${heading} – E-Akte`;
+  const section = { person: 'personen', akte: 'akten' }[parts[0]] ?? parts[0];
   for (const a of document.querySelectorAll('.top nav a')) {
     if (a.hash === `#/${section}`) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');

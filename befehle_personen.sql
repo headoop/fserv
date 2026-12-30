@@ -41,6 +41,18 @@ SELECT e.kind_id, e.elternteil_id, 'SORGE', 'EHE_GEBURT', k.geburtsdatum
 INSERT INTO institution (name, anschrift_id)
 VALUES ('Jugendamt Dresden', NULL) RETURNING id;                                             -- id 1
 
+-- A6 Akte anlegen (Hauptperson); das Aktenzeichen vergibt die Datenbank, z. B. MUM48201937
+SELECT akte_anlegen(3);
+SELECT akte_anlegen(4);
+
+-- A7 Weitere Beteiligte hinzufügen; Aktenzeichen hier über die Hauptperson ermittelt
+INSERT INTO akte_beteiligter
+SELECT aktenzeichen, 1, 'ELTERNTEIL', NULL FROM akte WHERE hauptperson_id = 3;
+INSERT INTO akte_beteiligter
+SELECT aktenzeichen, 5, 'VERWANDT', 'Betreut nachmittags' FROM akte WHERE hauptperson_id = 3;
+INSERT INTO akte_beteiligter
+SELECT aktenzeichen, 6, 'SONSTIGE', NULL FROM akte WHERE hauptperson_id = 3;
+
 -- B. ÄNDERN =============================================================
 
 -- B1 Personendaten
@@ -90,6 +102,21 @@ UPDATE person SET sterbedatum = '2026-12-01' WHERE id = 2;
 DELETE FROM verwandtschaft_direkt WHERE person_id = least(6, 2) AND verwandt_id = greatest(6, 2);
 -- DELETE FROM elternschaft WHERE kind_id = 3 AND elternteil_id = 2;
 
+-- B12 Rolle oder Bemerkung eines Beteiligten ändern
+UPDATE akte_beteiligter SET rolle_code = 'PFLEGEPERSON', bemerkung = NULL
+ WHERE person_id = 5 AND aktenzeichen = (SELECT aktenzeichen FROM akte WHERE hauptperson_id = 3);
+
+-- B13 Beteiligten aus der Akte entfernen (die Person bleibt erhalten)
+DELETE FROM akte_beteiligter
+ WHERE person_id = 6 AND aktenzeichen = (SELECT aktenzeichen FROM akte WHERE hauptperson_id = 3);
+
+-- B14 Akte schließen und wieder öffnen; geschlossene Akten sind schreibgeschützt
+SELECT akte_schliessen(aktenzeichen, 'Hilfe beendet') FROM akte WHERE hauptperson_id IN (3, 4);
+SELECT akte_oeffnen(aktenzeichen, 'Neue Meldung') FROM akte WHERE hauptperson_id = 3;
+
+-- B15 Akte samt Beteiligtenliste und Verlauf löschen (die Personen bleiben erhalten)
+-- DELETE FROM akte WHERE aktenzeichen = 'MUM48201937';
+
 -- C. ABFRAGEN ===========================================================
 
 -- C1 Person suchen
@@ -137,3 +164,21 @@ SELECT k.id, k.vorname, k.nachname, l.fehlende_bereiche
 -- C9 Zulässige Codes nachschlagen
 SELECT code, bezeichnung, teil_von FROM sorgebereich ORDER BY code;
 SELECT code, bezeichnung, norm FROM sorge_rechtsgrundlage ORDER BY norm;
+
+-- C10 Alle Akten mit Hauptperson und Status
+SELECT a.aktenzeichen, p.nachname, p.vorname, a.angelegt_am, a.geschlossen, a.geschlossen_am
+  FROM v_akte a JOIN person p ON p.id = a.hauptperson_id ORDER BY p.nachname, p.vorname;
+
+-- C11 Weitere Beteiligte der Akte von Person 3
+SELECT p.id, p.vorname, p.nachname, r.bezeichnung AS rolle, b.bemerkung
+  FROM akte a
+  JOIN akte_beteiligter b USING (aktenzeichen)
+  JOIN akte_rolle r ON r.code = b.rolle_code
+  JOIN person p ON p.id = b.person_id
+ WHERE a.hauptperson_id = 3 ORDER BY r.reihenfolge, p.nachname, p.vorname;
+
+-- C12 In welchen Akten ist Person 1 weitere Beteiligte?
+SELECT aktenzeichen, rolle_code FROM akte_beteiligter WHERE person_id = 1;
+
+-- C13 Verwandte und Sorgeberechtigte, die in der Akte von Person 3 noch fehlen
+SELECT v.* FROM v_akte_vorschlag v JOIN akte a USING (aktenzeichen) WHERE a.hauptperson_id = 3;

@@ -68,7 +68,13 @@ const personFields = (p, staaten) => [
       checkbox('staaten', s.name, p.staaten?.includes(s.code), { value: s.code })))),
 ];
 
-function readPerson(f) {
+/** Fields for a person that does not exist yet, including the address. */
+export const newPersonFields = (staaten) => [
+  personFields({}, staaten),
+  h('fieldset', {}, h('legend', {}, 'Anschrift (kann leer bleiben)'), addressFields({}, false)),
+];
+
+export function readPerson(f) {
   const data = new FormData(f);
   const get = (k) => data.get(k);
   return {
@@ -78,8 +84,8 @@ function readPerson(f) {
   };
 }
 
-const guarded = (el) => { el.setAttribute('data-guard', ''); return el; };
-const saved = (el) => el.dispatchEvent(new CustomEvent('saved', { bubbles: true }));
+export const guarded = (el) => { el.setAttribute('data-guard', ''); return el; };
+export const saved = (el) => el.dispatchEvent(new CustomEvent('saved', { bubbles: true }));
 
 export async function newPersonPage() {
   const { staaten } = await api('GET', '/stammdaten');
@@ -94,8 +100,7 @@ export async function newPersonPage() {
         toast('Person angelegt.');
         location.hash = `#/person/${id}`;
       },
-    }, personFields({}, staaten),
-    h('fieldset', {}, h('legend', {}, 'Anschrift (kann leer bleiben)'), addressFields({}, false))))),
+    }, newPersonFields(staaten)))),
   ];
 }
 
@@ -120,7 +125,7 @@ export async function personPage(id, tab, refresh) {
   ];
 }
 
-function dataTab({ person, bewohner, institutionen }, { staaten }, refresh) {
+function dataTab({ person, bewohner, institutionen, akten }, { staaten }, refresh) {
   const done = (message) => async () => { toast(message); await refresh(); };
   const others = [...bewohner.map((b) => personLink(b)), ...institutionen.map((i) => i.name)];
 
@@ -149,7 +154,19 @@ function dataTab({ person, bewohner, institutionen }, { staaten }, refresh) {
     h('p', {}, `${fullName(person)} hat danach keine Anschrift mehr. Andere Bewohner sind nicht betroffen.`),
     () => api('POST', '/umzug', { personen: [person.id], anschrift: null }), done('Anschrift entfernt.'), 'Entfernen');
 
+  const createFile = () => dialog({
+    title: 'Akte anlegen',
+    submit: 'Akte anlegen',
+    onsubmit: async () => {
+      const { aktenzeichen } = await api('POST', '/akten', { person_id: person.id });
+      toast(`Akte ${aktenzeichen} angelegt.`);
+      location.hash = `#/akte/${aktenzeichen}`;
+    },
+  }, h('p', {}, `${fullName(person)} wird hauptbeteiligte Person der neuen Akte. Das lässt sich später nicht ändern.`));
+
   return [
+    card('Akten', !akten.some((a) => a.rolle === null) && h('button', { onclick: createFile }, 'Akte anlegen'),
+      akten.length ? fileList(akten) : h('p', { class: 'muted' }, 'An keiner Akte beteiligt.')),
     card('Personendaten', null, guarded(form({
       onsubmit: async (f) => {
         await api('PUT', `/personen/${person.id}`, readPerson(f));
@@ -169,12 +186,21 @@ function dataTab({ person, bewohner, institutionen }, { staaten }, refresh) {
   ];
 }
 
+const fileList = (akten) => h('ul', {}, akten.map((a) => h('li', {},
+  h('a', { href: `#/akte/${a.aktenzeichen}` }, a.aktenzeichen),
+  `: ${a.rolle ?? 'Hauptbeteiligte Person'}${a.geschlossen ? ' (geschlossen)' : ''}`)));
+
 async function deletePerson(person) {
   let p;
   try {
     p = await api('GET', `/personen/${person.id}/loeschvorschau`);
   } catch (err) {
     return toast(err.message);
+  }
+  if (p.akten.length) {
+    return dialog({ title: 'Löschen nicht möglich', submit: 'Verstanden', onsubmit: () => {} },
+      h('p', {}, `${fullName(person)} gehört noch zu diesen Akten. Bitte dort zuerst entfernen bzw. die eigene Akte löschen:`),
+      fileList(p.akten));
   }
   if (p.blockiert.length) {
     const el = dialog({
