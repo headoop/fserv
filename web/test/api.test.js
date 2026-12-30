@@ -73,9 +73,9 @@ test('A: create', async () => {
     await ok('POST', '/sorgerecht/eltern', { kind_id, rechtsgrundlage_code: 'EHE_GEBURT' });
   }
   assert.equal((await ok('POST', '/institutionen', { name: 'Jugendamt Dresden' })).id, 1);
-  const mia = (await ok('POST', '/akten', { person_id: 3 })).aktenzeichen;
+  const mia = (await ok('POST', '/akten', { person_id: 3, abteilung_code: 'H/JA/ASD1' })).aktenzeichen;
   assert.match(mia, /^MUM[0-9]{8}$/);
-  assert.match((await ok('POST', '/akten', { person_id: 4 })).aktenzeichen, /^MUB[0-9]{8}$/);
+  assert.match((await ok('POST', '/akten', { person_id: 4, abteilung_code: 'M/JA/ASD2' })).aktenzeichen, /^MUB[0-9]{8}$/);
   await ok('POST', `/akten/${mia}/beteiligte`, { person_id: 1, rolle_code: 'ELTERNTEIL' });
   await ok('POST', `/akten/${mia}/beteiligte`, { person_id: 5, rolle_code: 'VERWANDT', bemerkung: 'Betreut nachmittags' });
   await ok('POST', `/akten/${mia}/beteiligte`, { person_id: 6, rolle_code: 'SONSTIGE' });
@@ -98,9 +98,9 @@ test('rule violations give clear messages and change nothing', async () => {
   await fails(/nicht gefunden/, 'GET', '/personen/999');
 
   const mia = await fileOf(3);
-  await fails(/bereits eine Akte/, 'POST', '/akten', { person_id: 3 });
+  await fails(/bereits eine Akte/, 'POST', '/akten', { person_id: 3, abteilung_code: 'H/JA/ASD1' });
   await fails(/Hauptbeteiligte Person/, 'POST', '/akten', {});
-  await fails(/nicht gefunden/, 'POST', '/akten', { person_id: 999 });
+  await fails(/nicht gefunden/, 'POST', '/akten', { person_id: 999, abteilung_code: 'H/JA/ASD1' });
   await fails(/bereits die hauptbeteiligte/, 'POST', `/akten/${mia}/beteiligte`, { person_id: 3, rolle_code: 'SONSTIGE' });
   await fails(/bereits beteiligt/, 'POST', `/akten/${mia}/beteiligte`, { person_id: 1, rolle_code: 'SONSTIGE' });
   await fails(/Rolle gibt es nicht/, 'POST', `/akten/${mia}/beteiligte`, { person_id: 2, rolle_code: 'X' });
@@ -154,7 +154,7 @@ test('the database matches the SQL examples', async () => {
     `SELECT kind_id, inhaber_person_id, inhaber_institution_id, bereich_code, rechtsgrundlage_code, ruht,
             gueltig_ab, gueltig_bis, aktenzeichen FROM sorgerecht ORDER BY 1, 2, 3, 4, 7`,
     // The digits are random, so files are compared by prefix and main person.
-    'SELECT left(aktenzeichen, 3), hauptperson_id, angelegt_am, geschlossen, geschlossen_am FROM v_akte ORDER BY 2',
+    'SELECT left(aktenzeichen, 3), hauptperson_id, angelegt_am, geschlossen, geschlossen_am, abteilung_code FROM v_akte ORDER BY 2',
     `SELECT a.hauptperson_id, b.person_id, b.rolle_code, b.bemerkung
        FROM akte_beteiligter b JOIN akte a USING (aktenzeichen) ORDER BY 1, 2`,
     `SELECT a.hauptperson_id, v.art, v.am, v.grund
@@ -226,7 +226,7 @@ test('file numbers', async () => {
     ['O\u0308zdemir', 'Ali', 'OZA'],
   ];
   for (const [nachname, vorname, prefix] of cases) {
-    const { aktenzeichen } = await ok('POST', '/akten', { person: { nachname, vorname } });
+    const { aktenzeichen } = await ok('POST', '/akten', { person: { nachname, vorname }, abteilung_code: 'H/JA/ASD1' });
     assert.match(aktenzeichen, new RegExp(`^${prefix}[0-9]{8}$`), nachname);
   }
 
@@ -234,7 +234,7 @@ test('file numbers', async () => {
   const count = async () => (await pool.query('SELECT count(*) FROM person')).rows[0].count;
   const before = await count();
   await fails(/fünf Ziffern/, 'POST', '/akten',
-    { person: { nachname: 'Halb', vorname: 'Fertig', anschrift: { ...linden, postleitzahl: '1' } } });
+    { person: { nachname: 'Halb', vorname: 'Fertig', anschrift: { ...linden, postleitzahl: '1' } }, abteilung_code: 'H/JA/ASD1' });
   assert.equal(await count(), before);
 
   // The number survives a change of name and cannot be changed in the database either.
@@ -250,8 +250,8 @@ test('file numbers', async () => {
   });
   const first = (await ok('POST', '/personen', { nachname: 'Doppelt', vorname: 'Eins' })).id;
   const second = (await ok('POST', '/personen', { nachname: 'Doppelt', vorname: 'Erna' })).id;
-  const one = await seeded(`SELECT akte_anlegen(${first}) AS az`);
-  const two = await seeded(`SELECT akte_anlegen(${second}) AS az`);
+  const one = await seeded(`SELECT akte_anlegen(${first}, 'H/JA/ASD1') AS az`);
+  const two = await seeded(`SELECT akte_anlegen(${second}, 'H/JA/ASD1') AS az`);
   assert.match(two, /^DOE[0-9]{8}$/);
   assert.notEqual(one, two);
 });
@@ -264,4 +264,161 @@ test('foreign origins and host names are rejected', async () => {
   assert.equal(await status({ Host: 'evil.example' }), 403);
   assert.equal(await status({ 'Sec-Fetch-Site': 'cross-site' }), 403);
   assert.equal(await status({}), 200);
+});
+
+// --- Departments (Abteilungen) of a file -----------------------------------
+// These tests create their own people and do not rely on ids used above.
+
+// Number of files and people, to show that a rejected request left nothing behind.
+const totals = async () => (await pool.query(
+  'SELECT (SELECT count(*) FROM akte) AS akten, (SELECT count(*) FROM person) AS personen')).rows[0];
+
+const newPerson = async (nachname) => (await ok('POST', '/personen', { nachname, vorname: 'Abt' })).id;
+
+// Unlike fails(), this pins the exact status and returns the message.
+async function rejected(status, body) {
+  const r = await call('POST', '/akten', body);
+  assert.equal(r.status, status, `${JSON.stringify(body)}: ${r.status} ${r.body.fehler}`);
+  return r.body.fehler;
+}
+
+test('department: the master data lists all 21 departments in order', async () => {
+  const offices = ['M Hamburg-Mitte', 'A Altona', 'E Eimsbüttel', 'N Hamburg-Nord', 'W Wandsbek',
+    'B Bergedorf', 'H Harburg'].map((o) => [o[0], o.slice(2)]);
+  const expected = offices.flatMap(([kuerzel, bezirksamt]) =>
+    [1, 2, 3].map((n) => ({ code: `${kuerzel}/JA/ASD${n}`, bezirksamt })));
+  const { abteilungen } = await ok('GET', '/stammdaten');
+  assert.equal(abteilungen.length, 21);
+  assert.equal(abteilungen[0].code, 'M/JA/ASD1');
+  assert.equal(abteilungen.at(-1).code, 'H/JA/ASD3');
+  assert.deepEqual(abteilungen, expected);
+});
+
+test('department: a missing, empty or blank department creates nothing', async () => {
+  const person_id = await newPerson('Ohneabteilung');
+  const before = await totals();
+  for (const abteilung_code of [undefined, null, '', '   ', ' \t\n ']) {
+    for (const main of [{ person_id }, { person: { nachname: 'Nie', vorname: 'Angelegt' } }]) {
+      assert.match(await rejected(400, { ...main, abteilung_code }), /Abteilung/);
+    }
+  }
+  assert.deepEqual(await totals(), before);
+});
+
+test('department: an unknown code is rejected and a new person is rolled back', async () => {
+  const person_id = await newPerson('Unbekannt');
+  const before = await totals();
+  const anschrift = { strasse: 'Rollbackweg', hausnummer: '1', postleitzahl: '20095', ort: 'Hamburg' };
+  for (const abteilung_code of ['X/JA/ASD1', 'H/JA/ASD4', 'h/ja/asd1']) {
+    for (const main of [{ person_id }, { person: { nachname: 'Zurück', vorname: 'Gerollt', staaten: ['DE'], anschrift } }]) {
+      assert.equal(await rejected(409, { ...main, abteilung_code }), 'Diese Abteilung gibt es nicht.');
+    }
+  }
+  assert.deepEqual(await totals(), before);
+  assert.equal((await pool.query("SELECT 1 FROM anschrift WHERE strasse = 'Rollbackweg'")).rowCount, 0);
+});
+
+test('department: direct SQL cannot bypass it', async () => {
+  const person_id = await newPerson('Direkt');
+  const before = await totals();
+  const mandatory = { constraint: 'akte_abteilung_pflicht' };
+  await assert.rejects(pool.query('SELECT akte_anlegen($1, NULL)', [person_id]), mandatory);
+  await assert.rejects(pool.query(
+    "INSERT INTO akte (aktenzeichen, hauptperson_id) VALUES ('DIA00000001', $1)", [person_id]), mandatory);
+  // The old one-argument function is gone.
+  await assert.rejects(pool.query('SELECT akte_anlegen($1::bigint)', [person_id]), { code: '42883' });
+  await assert.rejects(pool.query("SELECT akte_anlegen($1, 'H/JA/ASD4')", [person_id]),
+    { constraint: 'akte_abteilung_code_fkey' });
+  assert.deepEqual(await totals(), before);
+
+  const { aktenzeichen } = await ok('POST', '/akten', { person_id, abteilung_code: 'N/JA/ASD2' });
+  await assert.rejects(pool.query('UPDATE akte SET abteilung_code = NULL WHERE aktenzeichen = $1', [aktenzeichen]),
+    mandatory);
+  assert.equal((await ok('GET', `/akten/${aktenzeichen}`)).akte.abteilung_code, 'N/JA/ASD2');
+});
+
+test('department: list and file page data contain the chosen department', async () => {
+  const existing = await ok('POST', '/akten',
+    { person_id: await newPerson('Listenfall'), abteilung_code: 'E/JA/ASD3' });
+  // Surrounding blanks are trimmed like in every other text field.
+  const created = await ok('POST', '/akten',
+    { person: { nachname: 'Seitenfall', vorname: 'Abt' }, abteilung_code: '  B/JA/ASD2 ' });
+  const list = await ok('GET', '/akten');
+  for (const [{ aktenzeichen }, code] of [[existing, 'E/JA/ASD3'], [created, 'B/JA/ASD2']]) {
+    assert.equal(list.find((a) => a.aktenzeichen === aktenzeichen).abteilung_code, code);
+    assert.equal((await ok('GET', `/akten/${aktenzeichen}`)).akte.abteilung_code, code);
+  }
+});
+
+test('department: upgrading a database that already has files keeps them usable', async (t) => {
+  // Two files created with the schema as it was before departments existed.
+  cluster.createDatabase('familien_alt', `
+    SET search_path = familie, public;
+    INSERT INTO person (nachname, vorname) VALUES ('Altfall', 'Erna'), ('Altfall', 'Otto'), ('Neben', 'Nina');
+    SELECT akte_anlegen(id) FROM person WHERE vorname IN ('Erna', 'Otto') ORDER BY id;
+    INSERT INTO akte_beteiligter
+      SELECT aktenzeichen, 3, 'SONSTIGE', 'vor der Umstellung' FROM akte WHERE hauptperson_id = 2;
+    SELECT akte_schliessen(aktenzeichen, 'alt') FROM akte WHERE hauptperson_id = 2;
+  `);
+  const db = createPool(cluster.connection('familien_alt'));
+  const app = createApp(db).listen(0, '127.0.0.1');
+  t.after(async () => {
+    app.closeAllConnections();
+    app.close();
+    await db.end();
+  });
+  await new Promise((r) => app.once('listening', r));
+  const request = async (method, path, body) => {
+    const res = await fetch(`http://127.0.0.1:${app.address().port}/api${path}`, {
+      method,
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body && JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const done = async (...args) => {
+    const r = await request(...args);
+    assert.ok(r.status < 300, `${args[0]} ${args[1]}: ${r.status} ${r.body.fehler}`);
+    return r.body;
+  };
+
+  const list = await done('GET', '/akten');
+  assert.deepEqual(list.map((a) => [a.hauptperson_id, a.abteilung_code, a.geschlossen]),
+    [[1, null, false], [2, null, true]]);
+  const [erna, otto] = list.map((a) => a.aktenzeichen);
+  const old = await done('GET', `/akten/${otto}`);
+  assert.equal(old.akte.abteilung_code, null);
+  assert.deepEqual(old.beteiligte.map((b) => [b.id, b.bemerkung]), [[3, 'vor der Umstellung']]);
+  assert.deepEqual(old.verlauf.map((v) => [v.art, v.grund]), [['geschlossen', 'alt']]);
+  assert.deepEqual((await done('GET', '/personen/1')).akten.map((a) => a.aktenzeichen), [erna]);
+
+  // Still usable without a department: participants, close, reopen.
+  await done('POST', `/akten/${erna}/beteiligte`, { person_id: 3, rolle_code: 'SONSTIGE' });
+  await done('PUT', `/akten/${erna}/beteiligte/3`, { rolle_code: 'VERWANDT' });
+  await done('POST', `/akten/${erna}/schliessen`, { grund: 'fertig' });
+  await done('POST', `/akten/${erna}/oeffnen`, { grund: 'wieder' });
+  await done('DELETE', `/akten/${erna}/beteiligte/3`);
+  const file = await done('GET', `/akten/${erna}`);
+  assert.equal(file.akte.abteilung_code, null);
+  assert.equal(file.akte.geschlossen, false);
+  assert.deepEqual(file.verlauf.map((v) => v.art), ['geschlossen', 'wieder geöffnet']);
+  await done('POST', `/akten/${otto}/oeffnen`, {});
+
+  // New files need a department in the upgraded database too.
+  const missing = await request('POST', '/akten', { person_id: 3 });
+  assert.equal(missing.status, 400);
+  assert.match(missing.body.fehler, /Abteilung/);
+  await assert.rejects(db.query('SELECT akte_anlegen(3, NULL)'), { constraint: 'akte_abteilung_pflicht' });
+
+  // An old file can be given a valid department, as in example B16.
+  await assert.rejects(db.query("UPDATE akte SET abteilung_code = 'X/JA/ASD1' WHERE aktenzeichen = $1", [otto]),
+    { constraint: 'akte_abteilung_code_fkey' });
+  const update = await db.query("UPDATE akte SET abteilung_code = 'W/JA/ASD1' WHERE aktenzeichen = $1", [otto]);
+  assert.equal(update.rowCount, 1);
+  assert.equal((await done('GET', `/akten/${otto}`)).akte.abteilung_code, 'W/JA/ASD1');
+
+  // Both kinds of old file can be deleted.
+  await done('DELETE', `/akten/${erna}`);
+  await done('DELETE', `/akten/${otto}`);
+  assert.deepEqual(await done('GET', '/akten'), []);
 });

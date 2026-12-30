@@ -1,7 +1,7 @@
 // Files (Akten): list, creation and the page of a single file.
 import {
   h, api, fmtDate, fmtAddress, fmtLife, fullName, personLink, toast, field, input, select, form, dialog,
-  confirmDialog, personPicker, readAddress, table, row, card,
+  confirmDialog, personPicker, readAddress, table, row, card, departmentSelect,
 } from './lib.js';
 import { guarded, newPersonFields, readPerson, saved } from './people.js';
 
@@ -22,8 +22,9 @@ export async function filesPage() {
       const files = await api('GET', `/akten?q=${encodeURIComponent(lastSearch)}`);
       if (files.length) {
         content = [
-          table(['Aktenzeichen', 'Hauptbeteiligte Person', 'Geboren', 'Weitere Beteiligte', 'Status'], files.map((a) => row(
-            h('td', { class: 'nowrap' }, fileLink(a.aktenzeichen)), `${a.nachname}, ${a.vorname}`,
+          table(['Aktenzeichen', 'Abteilung', 'Hauptbeteiligte Person', 'Geboren', 'Weitere Beteiligte', 'Status'], files.map((a) => row(
+            h('td', { class: 'nowrap' }, fileLink(a.aktenzeichen)),
+            h('td', { class: 'nowrap' }, a.abteilung_code ?? ''), `${a.nachname}, ${a.vorname}`,
             h('td', { class: 'nowrap' }, fmtDate(a.geburtsdatum)), a.beteiligte ?? '', status(a))), 'list'),
           files.length === 500 && h('p', { class: 'muted' }, 'Nur die ersten 500 Treffer. Bitte Suche eingrenzen.'),
         ];
@@ -51,14 +52,16 @@ export async function filesPage() {
 // --- New file --------------------------------------------------------------
 
 export async function newFilePage() {
-  const { staaten } = await api('GET', '/stammdaten');
+  const { staaten, abteilungen } = await api('GET', '/stammdaten');
   const picker = personPicker('Hauptbeteiligte Person');
   const create = async (f, body) => {
-    const { aktenzeichen } = await api('POST', '/akten', body);
+    const { aktenzeichen } = await api('POST', '/akten',
+      { ...body, abteilung_code: f.elements.abteilung_code.value });
     saved(f);
     toast(`Akte ${aktenzeichen} angelegt.`);
     location.hash = `#/akte/${aktenzeichen}`;
   };
+  const department = () => h('div', { class: 'grid' }, departmentSelect(abteilungen));
   const cancel = () => h('a', { class: 'button', href: '#/akten' }, 'Abbrechen');
   return [
     h('div', { class: 'head' }, h('div', {}, h('h1', {}, 'Neue Akte'),
@@ -70,12 +73,12 @@ export async function newFilePage() {
         if (!picker.selected) throw new Error('Bitte eine Person aus der Trefferliste auswählen.');
         return create(f, { person_id: picker.selected });
       },
-    }, picker, h('br')))),
+    }, picker, department()))),
     card('Person neu erfassen', null, guarded(form({
       submit: 'Person und Akte anlegen',
       extra: cancel(),
       onsubmit: (f) => create(f, { person: { ...readPerson(f), anschrift: readAddress(f) } }),
-    }, newPersonFields(staaten)))),
+    }, department(), newPersonFields(staaten)))),
   ];
 }
 
@@ -137,7 +140,8 @@ export async function filePage(az, refresh) {
 
   return [
     h('div', { class: 'head' }, h('div', {}, h('h1', {}, `Akte ${akte.aktenzeichen}`),
-      h('p', { class: 'sub' }, `Angelegt am ${fmtDate(akte.angelegt_am)} · `, status(akte),
+      h('p', { class: 'sub' }, akte.abteilung_code ? `Abteilung ${akte.abteilung_code} · ` : 'Keine Abteilung angegeben · ',
+        `Angelegt am ${fmtDate(akte.angelegt_am)} · `, status(akte),
         !open && ` seit ${fmtDate(akte.geschlossen_am)}`)),
     h('button', { onclick: toggle }, open ? 'Akte schließen' : 'Akte wieder öffnen')),
     card('Hauptbeteiligte Person', null,

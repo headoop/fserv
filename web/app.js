@@ -148,15 +148,17 @@ export function createApp(pool) {
   // --- Lookup data ---------------------------------------------------------
 
   app.get('/api/stammdaten', async (req, res) => {
-    const [staaten, bereiche, rechtsgrundlagen, institutionen, akte_rollen] = await Promise.all([
+    const [staaten, bereiche, rechtsgrundlagen, institutionen, akte_rollen, abteilungen] = await Promise.all([
       rows('SELECT code, name FROM staat ORDER BY name'),
       rows('SELECT code, bezeichnung, teil_von FROM sorgebereich ORDER BY bezeichnung'),
       rows('SELECT code, bezeichnung, norm FROM sorge_rechtsgrundlage ORDER BY norm'),
       rows(`SELECT i.id, i.name, i.anschrift_id, a.strasse, a.hausnummer, a.adresszusatz, a.postleitzahl, a.ort
               FROM institution i LEFT JOIN anschrift a ON a.id = i.anschrift_id ORDER BY i.name, i.id`),
       rows('SELECT code, bezeichnung FROM akte_rolle ORDER BY reihenfolge'),
+      rows(`SELECT a.code, b.name AS bezirksamt FROM abteilung a JOIN bezirksamt b ON b.kuerzel = a.bezirksamt_kuerzel
+             ORDER BY b.reihenfolge, a.name`),
     ]);
-    res.json({ staaten, bereiche, rechtsgrundlagen, institutionen, akte_rollen });
+    res.json({ staaten, bereiche, rechtsgrundlagen, institutionen, akte_rollen, abteilungen });
   });
 
   app.post('/api/staaten', async (req, res) => {
@@ -296,9 +298,10 @@ export function createApp(pool) {
   app.post('/api/akten', async (req, res) => {
     const { person_id, person } = req.body;
     const existing = person ? null : id(person_id, 'Hauptbeteiligte Person');
+    const abteilung = need(req.body.abteilung_code, 'Abteilung');
     const aktenzeichen = await transaction(pool, async (db) => {
       const main = existing ?? await createPerson(db, person);
-      return (await db.query('SELECT akte_anlegen($1) AS az', [main])).rows[0].az;
+      return (await db.query('SELECT akte_anlegen($1, $2) AS az', [main, abteilung])).rows[0].az;
     });
     res.status(201).json({ aktenzeichen });
   });

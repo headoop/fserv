@@ -42,8 +42,8 @@ INSERT INTO institution (name, anschrift_id)
 VALUES ('Jugendamt Dresden', NULL) RETURNING id;                                             -- id 1
 
 -- A6 Akte anlegen (Hauptperson); das Aktenzeichen vergibt die Datenbank, z. B. MUM48201937
-SELECT akte_anlegen(3);
-SELECT akte_anlegen(4);
+SELECT akte_anlegen(3, 'H/JA/ASD1');
+SELECT akte_anlegen(4, 'M/JA/ASD2');
 
 -- A7 Weitere Beteiligte hinzufügen; Aktenzeichen hier über die Hauptperson ermittelt
 INSERT INTO akte_beteiligter
@@ -117,6 +117,9 @@ SELECT akte_oeffnen(aktenzeichen, 'Neue Meldung') FROM akte WHERE hauptperson_id
 -- B15 Akte samt Beteiligtenliste und Verlauf löschen (die Personen bleiben erhalten)
 -- DELETE FROM akte WHERE aktenzeichen = 'MUM48201937';
 
+-- B16 Assign a department to a file that was created before departments existed
+-- UPDATE akte SET abteilung_code = 'H/JA/ASD1' WHERE aktenzeichen = 'MUM48201937';
+
 -- C. ABFRAGEN ===========================================================
 
 -- C1 Person suchen
@@ -164,9 +167,12 @@ SELECT k.id, k.vorname, k.nachname, l.fehlende_bereiche
 -- C9 Zulässige Codes nachschlagen
 SELECT code, bezeichnung, teil_von FROM sorgebereich ORDER BY code;
 SELECT code, bezeichnung, norm FROM sorge_rechtsgrundlage ORDER BY norm;
+SELECT a.code, b.name AS bezirksamt
+  FROM abteilung a JOIN bezirksamt b ON b.kuerzel = a.bezirksamt_kuerzel
+ ORDER BY b.reihenfolge, a.name;
 
 -- C10 Alle Akten mit Hauptperson und Status
-SELECT a.aktenzeichen, p.nachname, p.vorname, a.angelegt_am, a.geschlossen, a.geschlossen_am
+SELECT a.aktenzeichen, p.nachname, p.vorname, a.angelegt_am, a.geschlossen, a.geschlossen_am, a.abteilung_code
   FROM v_akte a JOIN person p ON p.id = a.hauptperson_id ORDER BY p.nachname, p.vorname;
 
 -- C11 Weitere Beteiligte der Akte von Person 3
