@@ -35,6 +35,8 @@ const BY_CONSTRAINT = {
   akte_hauptperson_id_key: 'Zu dieser Person gibt es bereits eine Akte.',
   akte_hauptperson_id_fkey:
     'Die Person ist hauptbeteiligte Person einer Akte. Bitte zuerst die Akte löschen.',
+  akte_abteilung_pflicht: 'Bitte eine Abteilung auswählen.',
+  akte_abteilung_code_fkey: 'Diese Abteilung gibt es nicht.',
   akte_beteiligter_pkey: 'Diese Person ist in der Akte bereits beteiligt.',
   akte_beteiligter_person_id_fkey:
     'Die Person ist an einer Akte beteiligt (oder existiert nicht). Bitte zuerst aus der Akte entfernen.',

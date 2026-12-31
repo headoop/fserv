@@ -38,6 +38,7 @@ CREATE TABLE akte_verlauf (
 );
 CREATE INDEX ON akte_verlauf (aktenzeichen, id);
 
+-- Replaced by schema_abteilungen.sql, which adds the department
 CREATE VIEW v_akte AS
 SELECT a.aktenzeichen, a.hauptperson_id, a.angelegt_am,
        coalesce(l.art = 'geschlossen', false)       AS geschlossen,
@@ -128,6 +129,7 @@ LANGUAGE sql STABLE SET search_path = familie, public AS $$
 $$;
 
 -- Legt die Akte einer Person an und liefert das neue Aktenzeichen
+-- Replaced by schema_abteilungen.sql, which requires a department
 CREATE FUNCTION akte_anlegen(p_hauptperson bigint) RETURNS text
 LANGUAGE plpgsql SET search_path = familie, public AS $$
 DECLARE v_kuerzel text; v_az text;

@@ -1,6 +1,6 @@
 import {
   h, api, fmtDate, fullName, fmtAddress, fmtLife, personLink, toast, field, input, dateInput, select, checkbox,
-  addressFields, readAddress, form, dialog, confirmDialog, personPicker, table, row, card,
+  addressFields, readAddress, form, dialog, confirmDialog, personPicker, table, row, card, departmentSelect,
 } from './lib.js';
 import { custodyTab } from './custody.js';
 
@@ -125,7 +125,7 @@ export async function personPage(id, tab, refresh) {
   ];
 }
 
-function dataTab({ person, bewohner, institutionen, akten }, { staaten }, refresh) {
+function dataTab({ person, bewohner, institutionen, akten }, { staaten, abteilungen }, refresh) {
   const done = (message) => async () => { toast(message); await refresh(); };
   const others = [...bewohner.map((b) => personLink(b)), ...institutionen.map((i) => i.name)];
 
@@ -157,12 +157,14 @@ function dataTab({ person, bewohner, institutionen, akten }, { staaten }, refres
   const createFile = () => dialog({
     title: 'Akte anlegen',
     submit: 'Akte anlegen',
-    onsubmit: async () => {
-      const { aktenzeichen } = await api('POST', '/akten', { person_id: person.id });
+    onsubmit: async (f) => {
+      const { aktenzeichen } = await api('POST', '/akten',
+        { person_id: person.id, abteilung_code: f.elements.abteilung_code.value });
       toast(`Akte ${aktenzeichen} angelegt.`);
       location.hash = `#/akte/${aktenzeichen}`;
     },
-  }, h('p', {}, `${fullName(person)} wird hauptbeteiligte Person der neuen Akte. Das lässt sich später nicht ändern.`));
+  }, h('p', {}, `${fullName(person)} wird hauptbeteiligte Person der neuen Akte. Das lässt sich später nicht ändern.`),
+  h('div', { class: 'grid' }, departmentSelect(abteilungen)));
 
   return [
     card('Akten', !akten.some((a) => a.rolle === null) && h('button', { onclick: createFile }, 'Akte anlegen'),
